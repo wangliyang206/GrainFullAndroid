@@ -1,0 +1,2 @@
+ninja: Entering directory `E:\git\GrainFullAndroid\lame_mp3_converter\.cxx\Debug\1q5i6m3h\x86_64'
+ninja: no work to do.

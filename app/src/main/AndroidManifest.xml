@@ -66,6 +66,12 @@
         android:theme="@style/AppTheme"
         tools:replace="label">
         <activity
+            android:name=".mvp.ui.activity.AutoEditPreviewActivity"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".mvp.ui.activity.AutoEditActivity"
+            android:screenOrientation="portrait" />
+        <activity
             android:name=".mvp.ui.activity.BarrageActivity"
             android:screenOrientation="portrait" />
         <activity

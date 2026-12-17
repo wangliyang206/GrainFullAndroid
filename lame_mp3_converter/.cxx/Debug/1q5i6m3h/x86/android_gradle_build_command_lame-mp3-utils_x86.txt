@@ -1,0 +1,7 @@
+Executable : C:\Users\Administrator\AppData\Local\Android\Sdk\cmake\3.18.1\bin\ninja.exe
+arguments : 
+-C
+E:\git\GrainFullAndroid\lame_mp3_converter\.cxx\Debug\1q5i6m3h\x86
+lame-mp3-utils
+jvmArgs : 
+

@@ -1,0 +1,23 @@
+# ninja log v5
+128	1675	819005379	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/bitstream.c.o	a1b6410704cd4c3a
+190	1779	819005379	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/encoder.c.o	3a8877a826b23b4d
+257	1883	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/gain_analysis.c.o	edf6a63d895557bd
+327	2035	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/fft.c.o	2c14a0ea493f279
+488	2040	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/id3tag.c.o	2408ebace482481e
+581	2066	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/mpglib_interface.c.o	91f4200e2a49d112
+665	2071	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/newmdct.c.o	21cecfd55c4f9b3c
+760	2074	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/psymodel.c.o	265f00a1f6b651bf
+1102	2079	819005380	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/reservoir.c.o	a49e8df956e1180c
+1221	2099	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/quantize_pvt.c.o	7af9b999216479f1
+1350	2139	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/tables.c.o	8cc1533862358653
+68	2302	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lame-mp3-utils.cpp.o	5122089eb1d5c6b7
+885	2330	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/presets.c.o	47e8f39bfab55022
+6	2340	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/VbrTag.c.o	513093dd9d0e98df
+1476	2423	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/set_get.c.o	fc2865ba1110579
+1000	2429	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/quantize.c.o	615b434f19a50b76
+1577	2438	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/version.c.o	30ac6137549206b2
+406	2447	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/lame.c.o	bc3ae3e652de53ae
+1678	2541	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/util.c.o	8b47c2ea17e9e4c7
+1781	2663	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/vbrquantize.c.o	6e21e9e0ede85da1
+1886	2764	819005381	CMakeFiles/lame-mp3-utils.dir/src/main/cpp/lamemp3/takehiro.c.o	7875c542ca6f51cc
+2765	3522	819005382	../../../../src/main/jniLibs/x86/liblame-mp3-utils.so	d73312fd9d4f7af9

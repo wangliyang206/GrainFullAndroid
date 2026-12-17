@@ -123,4 +123,3 @@ dependencies {
     api project(path: ':unity-library')
 }
 
-apply from: '../bintray.gradle'

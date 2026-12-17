@@ -875,6 +875,16 @@
                     app:layout_constraintTop_toBottomOf="@+id/view_fragmenthome_other_line">
 
                     <TextView
+                        android:id="@+id/btn_fragmenthome_autoedit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/edit_bg_selector"
+                        android:padding="10dp"
+                        android:text="影片自动编辑" />
+
+                    <TextView
                         android:id="@+id/btn_fragmenthome_audioconversion"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"

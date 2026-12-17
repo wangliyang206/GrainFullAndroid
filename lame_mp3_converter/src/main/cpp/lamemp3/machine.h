@@ -35,7 +35,7 @@
 //#  define strchr index
 //#  define strrchr rindex
 //# endif
-char   *strchr(), *strrchr();
+# include <string.h>
 //# ifndef HAVE_MEMCPY
 //#  define memcpy(d, s, n) bcopy ((s), (d), (n))
 //#  define memmove(d, s, n) bcopy ((s), (d), (n))

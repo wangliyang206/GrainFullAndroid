@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="72dp"
+    android:layout_height="64dp"
+    android:layout_marginStart="2dp"
+    android:layout_marginTop="4dp"
+    android:layout_marginEnd="2dp"
+    android:layout_marginBottom="4dp">
+
+    <ImageView
+        android:id="@+id/imvi_autoeditseg_thumb"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF222222"
+        android:scaleType="centerCrop" />
+
+    <TextView
+        android:id="@+id/txvi_autoeditseg_index"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#33000000"
+        android:gravity="center"
+        android:textColor="@android:color/white"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <View
+        android:id="@+id/view_autoeditseg_border"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/shape_autoedit_selected"
+        android:visibility="gone" />
+</FrameLayout>

@@ -28,6 +28,7 @@ import com.zqw.mobile.grainfull.mvp.model.entity.MainEvent;
 import com.zqw.mobile.grainfull.mvp.presenter.HomePresenter;
 import com.zqw.mobile.grainfull.mvp.ui.activity.AnimatedPortraitActivity;
 import com.zqw.mobile.grainfull.mvp.ui.activity.AudioConversionActivity;
+import com.zqw.mobile.grainfull.mvp.ui.activity.AutoEditActivity;
 import com.zqw.mobile.grainfull.mvp.ui.activity.BaiduFaceRecognitionActivity;
 import com.zqw.mobile.grainfull.mvp.ui.activity.BaiduSpeechSynthesisActivity;
 import com.zqw.mobile.grainfull.mvp.ui.activity.BaiduVoiceRecogActivity;
@@ -237,6 +238,7 @@ public class HomeFragment extends BaseFragment<HomePresenter> implements HomeCon
             R.id.btn_fragmenthome_equipment_metaldetector,                                          // 金属探测仪
             R.id.btn_fragmenthome_equipment_noisemeasurement,                                       // 噪音测量
 
+            R.id.btn_fragmenthome_autoedit,                                                        // 影片自动编辑
             R.id.btn_fragmenthome_audioconversion,                                                  // 音频转换
             R.id.btn_fragmenthome_other_decision,                                                   // 做个决定
             R.id.btn_fragmenthome_other_magnifier,                                                  // 放大镜
@@ -375,6 +377,9 @@ public class HomeFragment extends BaseFragment<HomePresenter> implements HomeCon
                 ActivityUtils.startActivity(NoiseMeasurementActivity.class);
                 break;
 
+            case R.id.btn_fragmenthome_autoedit:                                                    // 影片自动编辑
+                ActivityUtils.startActivity(AutoEditActivity.class);
+                break;
             case R.id.btn_fragmenthome_audioconversion:                                             // 音频转换
                 ActivityUtils.startActivity(AudioConversionActivity.class);
                 break;
