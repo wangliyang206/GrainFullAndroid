@@ -13,6 +13,7 @@ import com.zqw.mobile.grainfull.mvp.model.autoedit.AutoEditExporter;
 import com.zqw.mobile.grainfull.mvp.model.autoedit.AutoEditProjectStore;
 import com.zqw.mobile.grainfull.mvp.model.autoedit.BeatAnalyzer;
 import com.zqw.mobile.grainfull.mvp.model.autoedit.MusicAnalyzer;
+import com.zqw.mobile.grainfull.mvp.model.autoedit.MusicLibrary;
 import com.zqw.mobile.grainfull.mvp.model.autoedit.VideoAnalyzer;
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditProject;
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditStyle;
@@ -89,6 +90,19 @@ public class AutoEditPreviewModel extends BaseModel implements AutoEditPreviewCo
             if (uri != null) project.musicResId = 0;
             return project;
         }).subscribeOn(Schedulers.io());
+    }
+
+    @Override
+    public AutoEditProject changeMusicTrack(List<VideoClip> clips, AutoEditStyle style,
+                                            long seed, MusicLibrary.Track track) {
+        if (track == null) return null;
+        // 内置曲目按曲目绑定的 BPM 与节奏模板重建，不扫描音频（内置素材节奏已知）。
+        BeatAnalyzer.Result beat = new BeatAnalyzer.Result(track.bpm, 0, 0.5);
+        AutoEditProject project = AutoEditEngine.build(clips, style, seed, beat,
+                track.rhythmScheme).project;
+        project.musicResId = track.musicResId;
+        project.musicUri = null;
+        return project;
     }
 
     @Override

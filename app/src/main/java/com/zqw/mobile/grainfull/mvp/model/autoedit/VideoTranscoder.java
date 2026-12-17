@@ -210,9 +210,12 @@ final class VideoTranscoder {
                             float titleAlpha = showTitle
                                     ? Math.min(1f, relativeUs / 180000f)
                                     * Math.min(1f, (project.openingMs * 1000L - relativeUs) / 220000f) : 0f;
+                            AutoEditFilter filter = AutoEditFilter.get(project.filterStyle);
+                            AutoEditTransition transition = AutoEditTransition.get(project.transitionType);
                             renderer.draw(matrix, format.getInteger(MediaFormat.KEY_WIDTH),
                                     format.getInteger(MediaFormat.KEY_HEIGHT), segment.clip.rotation,
-                                    project.filterOn, project.effectiveFilterColor(), fade,
+                                    project.filterOn, filter.tint, filter.params(),
+                                    fade, transition.shaderType,
                                     showTitle, Math.max(0f, titleAlpha), project.watermarkOn,
                                     ptsUs * 1000L);
                             rendered++;
@@ -240,9 +243,9 @@ final class VideoTranscoder {
     }
 
     private static void signalEncoderEnd(MediaCodec encoder) throws Exception {
-        int index = encoder.dequeueInputBuffer(100000);
-        if (index < 0) throw new IllegalStateException("无法结束视频编码器");
-        encoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+        // 编码器通过 createInputSurface() 输入画面，输入端口没有 ByteBuffer，
+        // 只能调用 signalEndOfInputStream() 通知 EOS；dequeueInputBuffer 会抛 IllegalStateException。
+        encoder.signalEndOfInputStream();
     }
 
     private static void drainEncoder(MediaCodec encoder, MediaMuxer muxer, MuxerState state,

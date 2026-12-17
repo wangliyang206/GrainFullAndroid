@@ -69,6 +69,11 @@ public class AutoEditPreviewPresenter
                 });
     }
 
+    public AutoEditProject changeMusicTrack(List<VideoClip> clips, AutoEditStyle style, long seed,
+                                            com.zqw.mobile.grainfull.mvp.model.autoedit.MusicLibrary.Track track) {
+        return mModel.changeMusicTrack(clips, style, seed, track);
+    }
+
     public void export(AutoEditProject project, File output) {
         mModel.export(project, output, new AutoEditExporter.Listener() {
             @Override public void onProgress(int percent, String message) {

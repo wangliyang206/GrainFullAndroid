@@ -23,6 +23,12 @@ public class VideoClip {
     public double sharpness;
     public double motion;
     public double exposure;
+    /** 噪声水平（0~1，越高越差），对齐 APK libVision.so 的 BaselineNoise 信号。 */
+    public double noise;
+    /** 场景评分（帧间直方图变化，0~1），对齐 APK 的 get_scene_score / lavfi.scene_score。 */
+    public double sceneScore;
+    /** 色彩丰富度（饱和度+对比度，0~1），对齐 APK 的 BestQualityScale 类色彩信号。 */
+    public double colorfulness;
     public double score;
     public long bestInMs;
     public String thumbPath;

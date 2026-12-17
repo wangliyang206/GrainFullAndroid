@@ -32,6 +32,10 @@ public class AutoEditProject {
     public String rhythmName;
     /** 当前方案使用的调色值；0 表示沿用旧工程里的风格色。 */
     public int filterColor;
+    /** 调色滤镜预设索引（AutoEditFilter），默认 0=原色；由引擎按方案选择。 */
+    public int filterStyle;
+    /** 转场预设索引（AutoEditTransition），默认 0=溶解；由引擎按方案选择。 */
+    public int transitionType;
 
     public int width;
     public int height;

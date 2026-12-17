@@ -8,6 +8,7 @@ import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaMuxer;
 import android.net.Uri;
+import android.util.Log;
 
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditProject;
 import com.zqw.mobile.grainfull.mvp.model.entity.EditSegment;
@@ -89,7 +90,12 @@ public final class AutoEditExporter {
             listener.onSuccess(output);
         } catch (Throwable t) {
             if (output.exists()) output.delete();
-            listener.onError(t.getMessage() == null ? "导出失败" : t.getMessage());
+            // 完整堆栈打到 logcat（筛 tag=AutoEditExporter），便于定位被吞掉的底层异常。
+            Log.e("AutoEditExporter", "导出失败", t);
+            // NPE 等异常 getMessage() 为 null，旧逻辑统一显示"导出失败"无法定位；
+            // 这里带上异常类名与首个业务堆栈帧，用户截图即可判断是哪一步出错。
+            String detail = describeError(t);
+            listener.onError(detail);
         } finally {
             if (videoTemp.exists()) videoTemp.delete();
             if (pcmFile.exists()) pcmFile.delete();
@@ -287,5 +293,31 @@ public final class AutoEditExporter {
         }
         if (result.packets.isEmpty() || result.format == null) throw new IllegalStateException("音轨编码失败");
         return result;
+    }
+
+    /**
+     * 把 Throwable 转成可定位的短文案：优先具体 message；无 message（如 NPE）时
+     * 用类名 + 首个属于本包的堆栈帧，避免用户只看到"导出失败"而无法排查。
+     */
+    private static String describeError(Throwable t) {
+        String msg = t.getMessage();
+        String type = t.getClass().getSimpleName();
+        if (msg != null && !msg.trim().isEmpty()) {
+            return type + "：" + msg;
+        }
+        StackTraceElement[] trace = t.getStackTrace();
+        if (trace != null) {
+            for (StackTraceElement e : trace) {
+                if (e.getClassName().contains("autoedit")) {
+                    return type + " @" + e.getMethodName() + ":" + e.getLineNumber();
+                }
+            }
+            if (trace.length > 0) {
+                StackTraceElement e = trace[0];
+                return type + " @" + e.getClassName() + "." + e.getMethodName()
+                        + ":" + e.getLineNumber();
+            }
+        }
+        return type;
     }
 }

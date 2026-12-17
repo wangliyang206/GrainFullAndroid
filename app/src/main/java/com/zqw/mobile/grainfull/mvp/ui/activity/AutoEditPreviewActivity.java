@@ -15,6 +15,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.database.Cursor;
 import android.provider.OpenableColumns;
 import android.widget.EditText;
@@ -35,9 +36,13 @@ import com.jess.arms.di.component.AppComponent;
 import com.jess.arms.utils.ArmsUtils;
 import com.umeng.analytics.MobclickAgent;
 import com.zqw.mobile.grainfull.R;
+import com.zqw.mobile.grainfull.app.utils.CommonUtils;
 import com.zqw.mobile.grainfull.di.component.DaggerAutoEditPreviewComponent;
 import com.zqw.mobile.grainfull.mvp.contract.AutoEditPreviewContract;
 import com.zqw.mobile.grainfull.mvp.model.autoedit.AutoEditEngine;
+import com.zqw.mobile.grainfull.mvp.model.autoedit.AutoEditFilter;
+import com.zqw.mobile.grainfull.mvp.model.autoedit.AutoEditTransition;
+import com.zqw.mobile.grainfull.mvp.model.autoedit.MusicLibrary;
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditProject;
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditStyle;
 import com.zqw.mobile.grainfull.mvp.model.entity.EditSegment;
@@ -160,6 +165,11 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
     private int mPrimeGeneration;
     /** 时间文本上次显示的整秒，避免每 40ms 无谓地刷新 TextView。 */
     private long mLastShownSecond = -1;
+    /** 音量缓存：MediaPlayer.setVolume 是 Binder 跨进程调用，转场每 16ms 触发，
+     *  变化很小时跳过，避免一帧内 3 次跨进程调用造成低端机顿挫。 */
+    private float mLastMainVol = -1f;
+    private float mLastIncomingVol = -1f;
+    private float mLastMusicVol = -1f;
 
     /** 转场轮询间隔：40ms 足够精确，又不像 16ms 那样在主线程频繁抖动。 */
     private static final long TICK_INTERVAL_MS = 40L;
@@ -195,8 +205,27 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         return R.layout.activity_auto_edit_preview;
     }
 
+    /**
+     * 预览页是深色主题（顶栏 #FF111111），状态栏需透明并配白色图标；
+     * 基类默认 useStatusBarColor() 返回白色，会把状态栏刷成白底，与深色顶栏割裂。
+     * 这里按项目深色页面惯例返回 -1（纯透明），图标用浅色。
+     */
+    @Override
+    public int useStatusBarColor() {
+        return -1;
+    }
+
+    @Override
+    public boolean useLightStatusBar() {
+        return false;
+    }
+
     @Override
     public void initData(@Nullable Bundle savedInstanceState) {
+        // 状态栏透明后内容会延伸到状态栏底部，顶栏需手动下移一个状态栏高度，
+        // 否则"返回 / 标题 / 完成"按钮会与状态栏重叠、无法点击。
+        fitTopBarBelowStatusBar();
+
         // 友盟统计 - 自定义事件
         MobclickAgent.onEvent(getApplicationContext(), "auto_edit_preview");
 
@@ -235,6 +264,24 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         }
 
         analyzeClips(uris);
+    }
+
+    /**
+     * 状态栏设为透明后，布局会从屏幕顶部（y=0）开始绘制，顶栏按钮被状态栏盖住。
+     * 这里把顶栏整体下移一个状态栏高度，并把顶栏高度同步增加，保证按钮可点、
+     * 视频区及下方控件不被挤压重叠。用 px 计算，兼容不同密度与刘海屏机型。
+     */
+    private void fitTopBarBelowStatusBar() {
+        View topBar = findViewById(R.id.lila_autoeditpreview_top);
+        if (topBar == null) return;
+        int statusBarHeight = CommonUtils.getHeight(this);
+        if (statusBarHeight <= 0) return;
+        ViewGroup.LayoutParams lp = topBar.getLayoutParams();
+        // 原顶栏固定 50dp，增加状态栏高度作为顶部 padding
+        int baseHeight = Math.round(50 * getResources().getDisplayMetrics().density);
+        lp.height = statusBarHeight + baseHeight;
+        topBar.setLayoutParams(lp);
+        topBar.setPadding(0, statusBarHeight, 0, 0);
     }
 
     /** 后台"识别精华片段" */
@@ -311,9 +358,11 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         }
         mBtnOpening.setText(mProject.openingOn ? "片头 开" : "片头 关");
         mBtnOpening.setTextColor(mProject.openingOn ? 0xFF1C8CEF : 0xFF9B9B9B);
-        mBtnFilter.setText(mProject.filterOn ? "滤镜 开" : "滤镜 关");
+        AutoEditFilter filter = AutoEditFilter.get(mProject.filterStyle);
+        AutoEditTransition transition = AutoEditTransition.get(mProject.transitionType);
+        mBtnFilter.setText(mProject.filterOn ? "滤镜·" + filter.name : "滤镜 关");
         mBtnFilter.setTextColor(mProject.filterOn ? 0xFF1C8CEF : 0xFF9B9B9B);
-        mBtnTransition.setText(mProject.transitionOn ? "转场 开" : "转场 关");
+        mBtnTransition.setText(mProject.transitionOn ? "转场·" + transition.name : "转场 关");
         mBtnTransition.setTextColor(mProject.transitionOn ? 0xFF1C8CEF : 0xFF9B9B9B);
         mBtnVoice.setText(mProject.originalVoice ? "原声 开" : "原声 关");
         mBtnVoice.setTextColor(mProject.originalVoice ? 0xFF1C8CEF : 0xFF9B9B9B);
@@ -321,7 +370,12 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
     }
 
     private void applyFilter() {
-        int color = mProject != null && mProject.filterOn ? mProject.effectiveFilterColor() : 0x00000000;
+        int color = 0x00000000;
+        if (mProject != null && mProject.filterOn) {
+            // 预览层用调色预设的叠加色近似（MediaPlayer+SurfaceView 无法逐像素 LUT）；
+            // 完整的参数化调色在导出层 GLES shader 中执行。
+            color = AutoEditFilter.get(mProject.filterStyle).tint;
+        }
         mViewFilter.setBackgroundColor(color);
     }
 
@@ -571,6 +625,10 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         boolean ready = mIncomingPrepared && finished != null;
         MediaPlayer old = mVideoPlayer;
         mVideoPlayer = ready ? finished : null;
+        // incoming 转正为主播放器：它当前的音量就是 mLastIncomingVol，
+        // 同步到主音量缓存，避免转正后首次 updateVolume 漏设或重复下发。
+        if (ready) mLastMainVol = mLastIncomingVol;
+        mLastIncomingVol = -1f;
         mIncomingPlayer = null;
         mSegmentPrepared = ready;
         mIncomingPrepared = false;
@@ -804,24 +862,30 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         float voice = mProject.originalVoice ? 1f : 0f;
         if (mVideoPlayer != null) {
             float v = mTransitioning ? voice * (1f - mFadeProgress) : voice;
-            try {
-                mVideoPlayer.setVolume(v, v);
-            } catch (Exception ignored) {
-            }
+            mLastMainVol = setVolumeIfChanged(mVideoPlayer, v, mLastMainVol);
         }
         if (mIncomingPlayer != null) {
             float v = voice * mFadeProgress;
-            try {
-                mIncomingPlayer.setVolume(v, v);
-            } catch (Exception ignored) {
-            }
+            mLastIncomingVol = setVolumeIfChanged(mIncomingPlayer, v, mLastIncomingVol);
         }
         if (mMusicPlayer != null) {
-            try {
-                float v = mProject.originalVoice ? 0.45f : 0.9f;
-                mMusicPlayer.setVolume(v, v);
-            } catch (Exception ignored) {
-            }
+            // 音乐音量不随转场变化，只在原声开关切换时真正下发一次。
+            float v = mProject.originalVoice ? 0.45f : 0.9f;
+            mLastMusicVol = setVolumeIfChanged(mMusicPlayer, v, mLastMusicVol);
+        }
+    }
+
+    /** 音量变化超过阈值才下发到 MediaPlayer，减少转场期间的 Binder 调用。 */
+    private static float setVolumeIfChanged(MediaPlayer player, float v, float cached) {
+        if (player == null || (cached >= 0f && Math.abs(v - cached) < 0.02f)) {
+            return cached;
+        }
+        try {
+            float clamped = Math.max(0f, Math.min(1f, v));
+            player.setVolume(clamped, clamped);
+            return clamped;
+        } catch (Exception ignored) {
+            return cached;
         }
     }
 
@@ -875,6 +939,7 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
 
     private void releaseMusic() {
         mMusicPrepared = false;
+        mLastMusicVol = -1f;
         if (mMusicPlayer != null) {
             try {
                 mMusicPlayer.stop();
@@ -893,6 +958,7 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         mSegmentPrepared = false;
         releasePlayer(mVideoPlayer);
         mVideoPlayer = null;
+        mLastMainVol = -1f;
     }
 
     private void releaseIncomingPlayer() {
@@ -902,6 +968,7 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         mPrefetchedIndex = -1;
         mIncomingPrepared = false;
         mIncomingSeekDone = false;
+        mLastIncomingVol = -1f;
     }
 
     private static void pausePlayer(MediaPlayer player) {
@@ -995,8 +1062,8 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
                         .setPositiveButton("知道了", null)
                         .show();
                 break;
-            case R.id.btn_autoeditpreview_music:                                                   // 本地音乐
-                pickLocalMusic();
+            case R.id.btn_autoeditpreview_music:                                                   // 选曲
+                showMusicPicker();
                 break;
             case R.id.btn_autoeditpreview_voice:                                                   // 原声
                 if (mProject != null) {
@@ -1090,6 +1157,41 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         startPlayback();
         mPresenter.saveProject(mProject);
         showMessage("已删除片段");
+    }
+
+    /** 选曲：曲库内置曲目（按曲目节奏模板卡点）+ 本地音乐入口。 */
+    private void showMusicPicker() {
+        MusicLibrary.Track[] tracks = MusicLibrary.tracks();
+        String[] items = new String[tracks.length + 1];
+        for (int i = 0; i < tracks.length; i++) {
+            items[i] = MusicLibrary.labelOf(tracks[i]);
+        }
+        items[tracks.length] = "从本地选择音乐…";
+        new AlertDialog.Builder(this)
+                .setTitle("选择配乐")
+                .setItems(items, (dialog, which) -> {
+                    if (which == tracks.length) {
+                        pickLocalMusic();
+                    } else {
+                        applyLibraryTrack(tracks[which]);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 切换曲库曲目：按该曲目的节奏模板重建时间轴并更新显示。 */
+    private void applyLibraryTrack(MusicLibrary.Track track) {
+        if (mProject == null || mClips == null || track == null) return;
+        mMusicDisplayName = track.name;
+        mMusicChanging = true; // 让 onProjectBuilt 保留用户的滤镜/片头/水印等开关设置
+        AutoEditProject project = mPresenter.changeMusicTrack(mClips, mStyle, mSeed, track);
+        if (project != null) {
+            onProjectBuilt(project, 0, false);
+            showMessage("已切换配乐：" + track.name);
+        } else {
+            mMusicChanging = false;
+        }
     }
 
     private void pickLocalMusic() {

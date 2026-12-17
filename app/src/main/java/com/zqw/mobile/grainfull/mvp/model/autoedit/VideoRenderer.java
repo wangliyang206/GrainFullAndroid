@@ -41,6 +41,7 @@ final class VideoRenderer {
     private int mCropHandle;
     private int mFilterColorHandle;
     private int mFilterOnHandle;
+    private int mFilterParamsHandle;
     private int mFadeHandle;
     private int mRotationHandle;
 
@@ -55,6 +56,7 @@ final class VideoRenderer {
     private int mCurrentTextureHandle;
     private int mPreviousTextureHandle;
     private int mProgressHandle;
+    private int mTransitionTypeHandle;
 
     void create(android.view.Surface encoderSurface, int width, int height,
                 Bitmap title, Bitmap watermark) throws Exception {
@@ -116,6 +118,7 @@ final class VideoRenderer {
         mCropHandle = GLES20.glGetUniformLocation(mExternalProgram, "uCrop");
         mFilterColorHandle = GLES20.glGetUniformLocation(mExternalProgram, "uFilterColor");
         mFilterOnHandle = GLES20.glGetUniformLocation(mExternalProgram, "uFilterOn");
+        mFilterParamsHandle = GLES20.glGetUniformLocation(mExternalProgram, "uFilterParams");
         mFadeHandle = GLES20.glGetUniformLocation(mExternalProgram, "uFade");
         mRotationHandle = GLES20.glGetUniformLocation(mExternalProgram, "uRotation");
 
@@ -133,6 +136,7 @@ final class VideoRenderer {
         mCurrentTextureHandle = GLES20.glGetUniformLocation(mCompositeProgram, "uCurrent");
         mPreviousTextureHandle = GLES20.glGetUniformLocation(mCompositeProgram, "uPrevious");
         mProgressHandle = GLES20.glGetUniformLocation(mCompositeProgram, "uProgress");
+        mTransitionTypeHandle = GLES20.glGetUniformLocation(mCompositeProgram, "uTransitionType");
         GLES20.glUseProgram(mCompositeProgram);
         GLES20.glUniform1i(mCurrentTextureHandle, 0);
         GLES20.glUniform1i(mPreviousTextureHandle, 1);
@@ -170,7 +174,8 @@ final class VideoRenderer {
     }
 
     void draw(float[] textureMatrix, int sourceWidth, int sourceHeight, int rotation,
-              boolean filterOn, int filterColor, float transitionProgress,
+              boolean filterOn, int filterColor, float[] filterParams,
+              float transitionProgress, int transitionType,
               boolean showTitle, float titleAlpha, boolean showWatermark, long timestampNs) {
         // 先画当前解码帧到离屏纹理，避免下一镜头覆盖上一镜头的最后一帧。
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mFrameFbo);
@@ -198,6 +203,9 @@ final class VideoRenderer {
                 (filterColor & 0xff) / 255f,
                 ((filterColor >>> 24) & 0xff) / 255f);
         GLES20.glUniform1f(mFilterOnHandle, filterOn ? 1f : 0f);
+        float[] params = filterParams != null && filterParams.length >= 4
+                ? filterParams : new float[]{1f, 1f, 0f, 0f};
+        GLES20.glUniform4f(mFilterParamsHandle, params[0], params[1], params[2], params[3]);
         GLES20.glUniform1f(mFadeHandle, 1f);
         bindAttribute(mPositionHandle, mVertexBuffer, 2);
         bindAttribute(mTexCoordHandle, mTexBuffer, 2);
@@ -213,6 +221,7 @@ final class VideoRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mPreviousFrameTexture);
         GLES20.glUniform1f(mProgressHandle, Math.max(0f, Math.min(1f, transitionProgress)));
+        GLES20.glUniform1i(mTransitionTypeHandle, transitionType);
         bindAttribute(mCompositePositionHandle, mVertexBuffer, 2);
         bindAttribute(mCompositeTexCoordHandle, mTexBuffer, 2);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
@@ -384,17 +393,27 @@ final class VideoRenderer {
 
     private static final String EXTERNAL_FRAGMENT_SHADER = "#extension GL_OES_EGL_image_external : require\n"
             + "precision mediump float;\n"
-            + "samplerExternalOES uTexture;\n"
+            + "uniform samplerExternalOES uTexture;\n"
             + "uniform vec4 uFilterColor;\n"
             + "uniform float uFilterOn;\n"
+            + "uniform vec4 uFilterParams;\n" // x=饱和度 y=对比度 z=色温 w=褪色
             + "uniform float uFade;\n"
             + "varying vec2 vTexCoord;\n"
             + "void main(){ vec4 src=texture2D(uTexture,vTexCoord); "
-            + "float l=dot(src.rgb,vec3(0.299,0.587,0.114)); "
-            + "vec3 color=mix(vec3(l),src.rgb,1.10); "
-            + "color=(color-0.5)*1.04+0.5; "
+            + "vec3 color=src.rgb; "
+            // 色温：正值加暖(R+)冷(B-)，负值相反
+            + "color.r+=uFilterParams.z*0.06*uFilterOn; "
+            + "color.b-=uFilterParams.z*0.06*uFilterOn; "
+            // 饱和度：向灰度插值
+            + "float l=dot(color,vec3(0.299,0.587,0.114)); "
+            + "color=mix(vec3(l),color,clamp(uFilterParams.x,0.0,2.0)*uFilterOn+(1.0-uFilterOn)); "
+            // 对比度
+            + "color=(color-0.5)*mix(1.0,clamp(uFilterParams.y,0.0,2.0),uFilterOn)+0.5; "
+            // 褪色/雾化：暗部 lift
+            + "color=mix(color,color*0.82+0.18,uFilterParams.w*uFilterOn); "
+            // 叠加色调
             + "color=mix(color,uFilterColor.rgb,uFilterColor.a*0.22*uFilterOn); "
-            + "gl_FragColor=vec4(color*uFade,1.0); }";
+            + "gl_FragColor=vec4(clamp(color,0.0,1.0)*uFade,1.0); }";
 
     private static final String COMPOSITE_VERTEX_SHADER = "attribute vec2 aPosition;\n"
             + "attribute vec2 aTexCoord;\n"
@@ -405,11 +424,39 @@ final class VideoRenderer {
             + "uniform sampler2D uCurrent;\n"
             + "uniform sampler2D uPrevious;\n"
             + "uniform float uProgress;\n"
+            + "uniform int uTransitionType;\n"
             + "varying vec2 vTexCoord;\n"
-            + "void main(){ vec3 current=texture2D(uCurrent,vTexCoord).rgb; "
-            + "vec3 previous=texture2D(uPrevious,vTexCoord).rgb; "
-            + "float t=smoothstep(0.0,1.0,clamp(uProgress,0.0,1.0)); "
-            + "gl_FragColor=vec4(mix(previous,current,t),1.0); }";
+            + "void main(){ "
+            + "float t=clamp(uProgress,0.0,1.0); "
+            + "float te=smoothstep(0.0,1.0,t); "
+            + "vec2 uv=vTexCoord; "
+            + "vec3 result; "
+            + "if(uTransitionType==1){ " // 淡入黑
+            + "result=mix(texture2D(uPrevious,uv).rgb*(1.0-te),texture2D(uCurrent,uv).rgb*t,1.0); "
+            + "} else if(uTransitionType==2){ " // 左推入：当前帧从右向左推
+            + "vec2 puv=vec2(uv.x+t,uv.y); vec2 cuv=vec2(uv.x-1.0+t,uv.y); "
+            + "result=texture2D(uPrevious,clamp(puv,0.0,1.0)).rgb; "
+            + "if(cuv.x>=0.0) result=texture2D(uCurrent,cuv).rgb; "
+            + "} else if(uTransitionType==3){ " // 上推入
+            + "vec2 puv=vec2(uv.x,uv.y+t); vec2 cuv=vec2(uv.x,uv.y-1.0+t); "
+            + "result=texture2D(uPrevious,clamp(puv,0.0,1.0)).rgb; "
+            + "if(cuv.y>=0.0) result=texture2D(uCurrent,cuv).rgb; "
+            + "} else if(uTransitionType==4){ " // 推近：当前帧从中心放大
+            + "float s=mix(1.4,1.0,te); vec2 cuv=(uv-0.5)/s+0.5; "
+            + "result=mix(texture2D(uPrevious,uv).rgb,texture2D(uCurrent,clamp(cuv,0.0,1.0)).rgb,te); "
+            + "} else if(uTransitionType==5){ " // 拉远：上一帧从中心放大淡出
+            + "float s=mix(1.0,1.4,te); vec2 puv=(uv-0.5)/s+0.5; "
+            + "result=mix(texture2D(uPrevious,clamp(puv,0.0,1.0)).rgb,texture2D(uCurrent,uv).rgb,te); "
+            + "} else if(uTransitionType==6){ " // 闪白
+            + "vec3 c=mix(texture2D(uPrevious,uv).rgb,texture2D(uCurrent,uv).rgb,te); "
+            + "c=mix(c,vec3(1.0),sin(t*3.14159265)*0.85); result=c; "
+            + "} else if(uTransitionType==7){ " // 灰度淡入
+            + "vec3 c=mix(texture2D(uPrevious,uv).rgb,texture2D(uCurrent,uv).rgb,te); "
+            + "float g=dot(c,vec3(0.299,0.587,0.114)); result=mix(vec3(g),c,te); "
+            + "} else { " // 0 溶解
+            + "result=mix(texture2D(uPrevious,uv).rgb,texture2D(uCurrent,uv).rgb,te); "
+            + "} "
+            + "gl_FragColor=vec4(result,1.0); }";
 
     private static final String OVERLAY_VERTEX_SHADER = "attribute vec2 aPosition;\n"
             + "attribute vec2 aTexCoord;\n"

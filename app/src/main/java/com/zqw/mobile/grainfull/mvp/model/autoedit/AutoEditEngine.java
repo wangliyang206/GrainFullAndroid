@@ -1,6 +1,7 @@
 package com.zqw.mobile.grainfull.mvp.model.autoedit;
 
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditProject;
+
 import com.zqw.mobile.grainfull.mvp.model.entity.AutoEditStyle;
 import com.zqw.mobile.grainfull.mvp.model.entity.EditSegment;
 import com.zqw.mobile.grainfull.mvp.model.entity.VideoClip;
@@ -29,19 +30,24 @@ public final class AutoEditEngine {
     private static final long MIN_TOTAL_MS = 12 * 1000L;
     private static final long MIN_SEGMENT_MS = 1200L;
     private static final long MAX_SEGMENT_MS = 6000L;
+    /**
+     * 目标镜头时长：成片总时长按它收敛段数，让每个高光片段落在约 4~5 秒。
+     * 原来用 MIN_SEGMENT_MS(1.2s) 算容量，28 秒成片被切成约 14 段×2 秒——
+     * 片段过短使预览切镜次数翻倍、转场占比升高、GOP seek 频繁落空，是切镜顿挫的放大器。
+     * 改为按目标时长收敛后，28 秒约 6 段×4.7 秒，切镜次数与转场占比同步下降。
+     * 仍保留 rhythm 权重起伏，段长在 [4.5s 上下] 有强弱变化，不退化成等长切片。
+     */
+    private static final long TARGET_SEGMENT_MS = 4500L;
     private static final long DURATION_QUANTUM_MS = 2000L;
     private static final double HIGHLIGHT_RATIO = 0.125;
     private static final long MIN_WINDOW_GAP_MS = 4500L;
 
-    private static final int SCHEME_COUNT = 4;
+    private static final int SCHEME_COUNT = RhythmTemplate.schemeCount();
     private static final String[] SCHEME_NAMES = {
             "原序顺剪 · 稳定节奏",
             "高潮开场 · 快切节奏",
             "交叉叙事 · 对比节奏",
             "情绪递进 · 慢燃节奏"
-    };
-    private static final String[] RHYTHM_NAMES = {
-            "稳定 4-2-2-4", "快切 2-2-4-2", "对比 2-4-2-2", "慢燃 4-2-4-2"
     };
     private static final String[] OPENING_TEXTS = {
             "旅行漫记", "途中光影", "此刻出发", "一路向前"
@@ -103,16 +109,32 @@ public final class AutoEditEngine {
 
     public static BuildResult build(List<VideoClip> clips, AutoEditStyle style, long seed,
                                     BeatAnalyzer.Result beat) {
+        return build(clips, style, seed, beat, -1);
+    }
+
+    /**
+     * @param rhythmScheme 节奏模板覆盖（>=0 时按曲目绑定的节奏模板卡点），-1 表示用叙事方案。
+     *                     切曲时只改变卡点节奏，保留叙事方案/文案/滤镜。
+     */
+    public static BuildResult build(List<VideoClip> clips, AutoEditStyle style, long seed,
+                                    BeatAnalyzer.Result beat, int rhythmScheme) {
         BuildResult result = new BuildResult();
         AutoEditProject project = result.project;
         int scheme = schemeOf(seed);
+        final int beatScheme = rhythmScheme >= 0 ? rhythmScheme : scheme;
         project.style = style;
         project.seed = seed;
         project.scheme = scheme;
         project.schemeName = SCHEME_NAMES[scheme];
-        project.rhythmName = RHYTHM_NAMES[scheme];
+        project.rhythmName = RhythmTemplate.nameOf(beatScheme);
         project.openingText = OPENING_TEXTS[scheme];
         project.filterColor = scheme == 0 ? style.filterColor : SCHEME_FILTER_COLORS[scheme];
+        // 8 款调色滤镜 / 8 款转场由 seed 的不同位段派生，覆盖全部预设（方案只有 4 种，
+        // 若直接用 scheme%8 则后 4 款永远用不上）。用低位与商数两段，配合 nextSeed 的
+        // 递增步长，让"重新生成"每次能看到不同的滤镜+转场组合。
+        project.filterStyle = Math.floorMod((int) seed, AutoEditFilter.values().length);
+        project.transitionType = Math.floorMod((int) seed / AutoEditTransition.values().length,
+                AutoEditTransition.values().length);
         project.transitionMs = SCHEME_TRANSITION_MS[scheme];
         project.musicResId = style.musicResId;
         if (beat != null && beat.confidence > 0.08 && beat.bpm >= 60 && beat.bpm <= 180) {
@@ -189,18 +211,36 @@ public final class AutoEditEngine {
         }
 
         List<Candidate> ordered = orderForScheme(chosen, scheme);
+        boolean tinySource = valid.size() == 1 && sourceDuration <= MIN_TOTAL_MS && ordered.size() == 1;
+
+        // 卡点换源（对齐 APK 的 short_template 查表式卡点）：
+        // 按预置节奏切点表把目标总时长分配到各镜头，区间长度随节奏强弱起伏，
+        // 不再用"实时猜 BPM -> 均匀拍点量化"那种每镜头等长的做法。
+        // 按目标镜头时长收敛段数（28s / 4.5s ≈ 6 段），让每段落在约 4~5 秒，
+        // 从源头减少预览切镜次数、转场占比与 GOP seek 落空概率，减轻切镜顿挫。
+        // 截断必须带覆盖保护：先给每个素材保底一个镜头，再按叙事顺序补足，
+        // 否则直接取前 N 个会让镜头集中在少数素材上，破坏"每个素材至少一个镜头"。
+        int capacity = Math.max(1, (int) (targetTotal / TARGET_SEGMENT_MS));
+        capacity = Math.max(capacity, Math.min(valid.size(), MAX_SEGMENTS));
+        List<Candidate> selected = capWithCoverage(ordered, capacity);
+        int usable = selected.size();
+        long[] lengths = RhythmTemplate.allocate(usable, targetTotal, beatScheme,
+                MIN_SEGMENT_MS, MAX_SEGMENT_MS);
+        boolean beatValid = beat != null && beat.confidence > 0.08
+                && beat.bpm >= 60 && beat.bpm <= 180;
+
         long total = 0;
         EditSegment previous = null;
-        boolean tinySource = valid.size() == 1 && sourceDuration <= MIN_TOTAL_MS && ordered.size() == 1;
-        for (int i = 0; i < ordered.size(); i++) {
-            long remaining = targetTotal - total;
-            if (remaining < MIN_SEGMENT_MS) {
-                result.truncated++;
-                break;
+        for (int i = 0; i < usable; i++) {
+            Candidate candidate = selected.get(i);
+            long length = lengths[i];
+            // 仅在拿到真实音乐节拍分析时，把切点温和吸附到半拍网格（对齐音乐重音）；
+            // 无分析时直接用预置模板的节奏点，不做均匀量化。
+            if (beatValid && beatMs > 0) {
+                long halfBeat = Math.max(1L, beatMs / 2);
+                long snapped = Math.round((double) length / halfBeat) * halfBeat;
+                length = Math.max(MIN_SEGMENT_MS, Math.min(MAX_SEGMENT_MS, snapped));
             }
-            Candidate candidate = ordered.get(i);
-            long length = style.segmentMs(i, bpm, SCHEME_RHYTHMS[scheme]);
-            length = snapToBeat(length, beatMs, project.beatOffsetMs);
             length = Math.min(length, Math.max(MIN_SEGMENT_MS, candidate.clip.durationMs));
             if (tinySource) length = Math.max(MIN_SEGMENT_MS, candidate.clip.durationMs - 100L);
 
@@ -216,6 +256,11 @@ public final class AutoEditEngine {
                 length = Math.min(length, candidate.clip.durationMs - in);
             }
             if (length < MIN_SEGMENT_MS) continue;
+            long remaining = targetTotal - total;
+            if (remaining < MIN_SEGMENT_MS) {
+                result.truncated++;
+                break;
+            }
             length = Math.min(length, remaining);
             long out = in + length;
             if (out <= in || out > candidate.clip.durationMs) continue;
@@ -252,6 +297,40 @@ public final class AutoEditEngine {
             default:
                 return candidate.score + jitter * 0.12;
         }
+    }
+
+    /**
+     * 将镜头列表收敛到 limit 个，同时保证每个素材至少保留一个镜头。
+     * 第一轮按叙事顺序遍历，把每个首次出现的素材保底选入；第二轮再按叙事顺序
+     * 补足剩余名额。这样既控制了总段数（拉长单段时长），又不丢失素材覆盖。
+     */
+    private static List<Candidate> capWithCoverage(List<Candidate> ordered, int limit) {
+        if (limit <= 0 || ordered.isEmpty()) return new ArrayList<>();
+        if (ordered.size() <= limit) return new ArrayList<>(ordered);
+        List<Candidate> result = new ArrayList<>(limit);
+        Set<VideoClip> covered = Collections.newSetFromMap(new IdentityHashMap<VideoClip, Boolean>());
+        Set<Candidate> taken = Collections.newSetFromMap(new IdentityHashMap<Candidate, Boolean>());
+        // 第一轮：每个素材保底一个
+        for (Candidate c : ordered) {
+            if (result.size() >= limit) break;
+            if (covered.add(c.clip)) {
+                result.add(c);
+                taken.add(c);
+            }
+        }
+        // 第二轮：按叙事顺序补足剩余名额
+        if (result.size() < limit) {
+            for (Candidate c : ordered) {
+                if (result.size() >= limit) break;
+                if (!taken.contains(c)) {
+                    result.add(c);
+                    taken.add(c);
+                }
+            }
+        }
+        // 保持叙事顺序（保底轮可能改变了相对次序）
+        Collections.sort(result, (a, b) -> ordered.indexOf(a) - ordered.indexOf(b));
+        return result;
     }
 
     private static boolean canUse(List<Candidate> chosen, Candidate candidate) {

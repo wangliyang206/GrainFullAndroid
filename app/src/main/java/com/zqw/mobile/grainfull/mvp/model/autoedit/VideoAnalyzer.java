@@ -60,6 +60,8 @@ public class VideoAnalyzer {
             double[] sampleScore = new double[n];
             long[] sampleTime = new long[n];
             byte[][] grays = new byte[n][];
+            double[] colorSamples = new double[n];
+            int[][] histograms = new int[n][];
             int valid = 0;
             for (int i = 0; i < n; i++) {
                 long t = (long) ((i + 0.5) * clip.durationMs / n);
@@ -70,6 +72,9 @@ public class VideoAnalyzer {
                     continue;
                 }
                 grays[i] = gray(frame);
+                // 色彩丰富度需在 Bitmap 回收前采样（对齐 APK 的 BestQualityScale 色彩信号）。
+                colorSamples[i] = colorfulness(frame);
+                histograms[i] = histogram(grays[i]);
                 frame.recycle();
                 valid++;
             }
@@ -78,9 +83,15 @@ public class VideoAnalyzer {
                 return result;
             }
 
+            // 五路信号融合（对齐 APK libVision.so 内嵌 OpenCV 的选段信号栈）：
+            //   清晰度(BaselineSharpness) 运动 曝光(BaselineExposure)
+            //   噪声(BaselineNoise, 负向) 场景评分(get_scene_score)
+            //   色彩丰富度(BestQualityScale)
             double sharpSum = 0, motionSum = 0, expoSum = 0;
+            double noiseSum = 0, sceneSum = 0, colorSum = 0;
             int counted = 0;
             byte[] prev = null;
+            int[] prevHist = null;
             for (int i = 0; i < n; i++) {
                 if (grays[i] == null) {
                     continue;
@@ -88,12 +99,21 @@ public class VideoAnalyzer {
                 double sharp = clamp(laplacianVariance(grays[i]) / 400.0);
                 double motion = prev == null ? 0.35 : clamp(meanDiff(prev, grays[i]) / 55.0);
                 double expo = 1.0 - Math.abs(mean(grays[i]) / 255.0 - 0.5) * 2.0;
-                sampleScore[i] = 0.5 * sharp + 0.35 * motion + 0.15 * Math.max(0, expo);
+                double noise = clamp(noiseLevel(grays[i]) / 22.0);
+                double scene = prevHist == null ? motion : clamp(histDistance(prevHist, histograms[i]) / 0.55);
+                double color = colorSamples[i];
+                // 噪声为负向信号：画面颗粒/噪点越多，精华得分越低。
+                sampleScore[i] = clamp(0.34 * sharp + 0.22 * motion + 0.12 * Math.max(0, expo)
+                        + 0.16 * scene + 0.10 * color - 0.06 * noise);
                 sharpSum += sharp;
                 motionSum += motion;
                 expoSum += Math.max(0, expo);
+                noiseSum += noise;
+                sceneSum += scene;
+                colorSum += color;
                 counted++;
                 prev = grays[i];
+                prevHist = histograms[i];
             }
             if (counted == 0) {
                 result.error = "无法解析视频帧";
@@ -103,6 +123,9 @@ public class VideoAnalyzer {
             clip.sharpness = sharpSum / counted;
             clip.motion = motionSum / counted;
             clip.exposure = expoSum / counted;
+            clip.noise = noiseSum / counted;
+            clip.sceneScore = sceneSum / counted;
+            clip.colorfulness = colorSum / counted;
 
             int best = -1;
             for (int i = 0; i < n; i++) {
@@ -251,6 +274,74 @@ public class VideoAnalyzer {
             sum += value & 0xff;
         }
         return (double) sum / a.length;
+    }
+
+    /**
+     * 噪声估计：高频细节里"无结构"的部分。
+     * 用 3x3 拉普拉斯响应的绝对值和度量颗粒感；纹理丰富的画面也会被计入，
+     * 但作为负向信号参与融合后，整体更偏好干净稳定的画面（对齐 BaselineNoise）。
+     */
+    private static double noiseLevel(byte[] gray) {
+        long absSum = 0;
+        int count = 0;
+        for (int y = 1; y < GRAY_SIZE - 1; y++) {
+            for (int x = 1; x < GRAY_SIZE - 1; x++) {
+                int i = y * GRAY_SIZE + x;
+                int lap = 4 * (gray[i] & 0xff) - (gray[i - 1] & 0xff) - (gray[i + 1] & 0xff)
+                        - (gray[i - GRAY_SIZE] & 0xff) - (gray[i + GRAY_SIZE] & 0xff);
+                absSum += Math.abs(lap);
+                count++;
+            }
+        }
+        return count == 0 ? 0 : (double) absSum / count;
+    }
+
+    /** 8 桶灰度直方图，用于帧间场景变化评分（对齐 get_scene_score）。 */
+    private static int[] histogram(byte[] gray) {
+        int[] hist = new int[8];
+        for (byte value : gray) {
+            hist[((value & 0xff) * 8) >> 8]++;
+        }
+        return hist;
+    }
+
+    /** 直方图 L1 距离归一化到 0~1，值越大说明场景切换越明显。 */
+    private static double histDistance(int[] a, int[] b) {
+        long diff = 0, total = 0;
+        for (int i = 0; i < a.length; i++) {
+            diff += Math.abs(a[i] - b[i]);
+            total += a[i] + b[i];
+        }
+        return total == 0 ? 0 : (double) diff / total;
+    }
+
+    /**
+     * 色彩丰富度（0~1）：平均饱和度 × 对比度。
+     * 对齐 APK 的 BestQualityScale 色彩质量信号——色彩鲜明、有层次的画面得分更高。
+     */
+    private static double colorfulness(Bitmap src) {
+        Bitmap bmp = Bitmap.createScaledBitmap(src, GRAY_SIZE, GRAY_SIZE, true);
+        int[] pixels = new int[GRAY_SIZE * GRAY_SIZE];
+        bmp.getPixels(pixels, 0, GRAY_SIZE, 0, 0, GRAY_SIZE, GRAY_SIZE);
+        if (bmp != src) bmp.recycle();
+        double satSum = 0;
+        double lumSum = 0, lumSqSum = 0;
+        int count = pixels.length;
+        for (int p : pixels) {
+            int r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
+            int max = Math.max(r, Math.max(g, b));
+            int min = Math.min(r, Math.min(g, b));
+            double sat = max == 0 ? 0 : (double) (max - min) / max;
+            satSum += sat;
+            double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            lumSum += lum;
+            lumSqSum += lum * lum;
+        }
+        double meanSat = satSum / count;
+        double meanLum = lumSum / count;
+        double variance = Math.max(0, lumSqSum / count - meanLum * meanLum);
+        double contrast = clamp(Math.sqrt(variance) / 80.0);
+        return clamp(meanSat * 1.6) * 0.6 + contrast * 0.4;
     }
 
     private static double clamp(double v) {

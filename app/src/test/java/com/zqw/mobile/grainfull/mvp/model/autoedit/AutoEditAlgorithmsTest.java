@@ -75,6 +75,33 @@ public class AutoEditAlgorithmsTest {
     }
 
     @Test
+    public void longVideoUsesLongerShotsToReduceCutFrequency() {
+        // 3分45秒级别的源视频，片段应落在约 4~5 秒，镜头数收敛到个位数，
+        // 以减少预览切镜次数/转场占比/GOP seek 落空导致的顿挫。
+        VideoClip clip = new VideoClip((String) null);
+        clip.uri = "content://video/longshot/1";
+        clip.durationMs = 225000L;
+        clip.width = 1920;
+        clip.height = 1080;
+        clip.bestInMs = 1000L;
+        clip.dateAdded = 100L;
+        for (long time = 1500; time < clip.durationMs; time += 3000) {
+            double score = 0.2 + 0.8 * Math.abs(Math.sin(time / 17000.0));
+            clip.highlights.add(new VideoClip.HighlightWindow(time, score));
+        }
+        AutoEditEngine.BuildResult result = AutoEditEngine.build(
+                Collections.singletonList(clip), AutoEditStyle.RECOMMEND, 4L);
+        int shots = result.project.segments.size();
+        assertTrue("Long source should use few, long shots (got " + shots + ")", shots <= 8);
+        double avg = result.project.totalDurationMs() / (double) shots;
+        assertTrue("Average shot should be ~4-5s (got " + avg + "ms)",
+                avg >= 3500 && avg <= 5800);
+        for (EditSegment segment : result.project.segments) {
+            assertTrue("Each shot should be at least ~3s", segment.durationMs() >= 3000);
+        }
+    }
+
+    @Test
     public void shortVideoFallsBackToAvailableDuration() {
         VideoClip clip = new VideoClip((String) null);
         clip.uri = "content://video/2";
@@ -139,6 +166,31 @@ public class AutoEditAlgorithmsTest {
         assertFalse(first.project.rhythmName.equals(second.project.rhythmName));
         long nextSeed = AutoEditEngine.nextSeed(4L, first.project.scheme);
         assertFalse(AutoEditEngine.schemeOf(nextSeed) == first.project.scheme);
+    }
+
+    @Test
+    public void rhythmTemplateAllocatesUnevenNonUniformShotLengths() {
+        // 对齐 APK short_template：镜头时长随节奏强弱起伏，而不是每镜头等长。
+        long[] lengths = RhythmTemplate.allocate(12, 28000L, 1, 1200L, 6000L);
+        long sum = 0;
+        double min = Double.MAX_VALUE, max = 0;
+        for (long len : lengths) {
+            assertTrue("Shot within [1.2s,6s]", len >= 1200 && len <= 6000);
+            sum += len;
+            min = Math.min(min, len);
+            max = Math.max(max, len);
+        }
+        assertTrue("Total close to target", Math.abs(sum - 28000L) < 200);
+        assertTrue("Shots must be non-uniform (max/min > 1.3)", max / min > 1.3);
+    }
+
+    @Test
+    public void filterAndTransitionPresetsHaveEightVariants() {
+        assertEquals(8, AutoEditFilter.values().length);
+        assertEquals(8, AutoEditTransition.count());
+        // 每个预设都能按索引安全取到（循环回绕）。
+        assertEquals(AutoEditFilter.values()[0], AutoEditFilter.get(8));
+        assertEquals(AutoEditTransition.DISSOLVE, AutoEditTransition.get(8));
     }
 
     @Test
