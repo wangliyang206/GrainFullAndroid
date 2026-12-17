@@ -2,10 +2,12 @@ package com.zqw.mobile.grainfull.mvp.ui.activity;
 
 import static com.jess.arms.utils.Preconditions.checkNotNull;
 
+import android.content.ContentValues;
 import android.content.Intent;
 import android.media.MediaPlayer;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -17,6 +19,7 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.database.Cursor;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -51,6 +54,8 @@ import com.zqw.mobile.grainfull.mvp.presenter.AutoEditPreviewPresenter;
 import com.zqw.mobile.grainfull.mvp.ui.adapter.AutoEditTimelineAdapter;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -81,6 +86,8 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
     SurfaceView mNextSurfaceView;
     @BindView(R.id.view_autoeditpreview_filter)
     View mViewFilter;
+    @BindView(R.id.view_autoeditpreview_flash)
+    View mViewFlash;
     @BindView(R.id.txvi_autoeditpreview_opening)
     TextView mTxviOpening;
     @BindView(R.id.imvi_autoeditpreview_play)
@@ -588,19 +595,100 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         startFade();
     }
 
+    /**
+     * 按转场预设在预览层呈现可感知的差异效果。
+     * 预览是 MediaPlayer + SurfaceView，无法逐帧复现导出层的 GLES shader，
+     * 这里用 View 级 alpha/平移/缩放 + 闪光遮罩近似 8 种转场，让用户在选择后肉眼可见；
+     * 完整转场仍在导出成片中由 VideoRenderer 呈现。
+     */
     private void startFade() {
         if (mFadeRunnable != null) {
             mHandler.removeCallbacks(mFadeRunnable);
         }
-        long duration = Math.max(80L, effectiveTransitionMs());
+        long duration = Math.max(120L, effectiveTransitionMs());
+        final int type = AutoEditTransition.get(mProject.transitionType).shaderType;
+        final SurfaceView active = mActiveSurfaceView;
+        final SurfaceView incoming = mIncomingSurfaceView;
+        final View flash = mViewFlash;
+        final int width = Math.max(1, incoming.getWidth());
+        final int height = Math.max(1, incoming.getHeight());
+        // 每帧开始前复位变换，避免上一镜头的残留偏移影响本次转场。
+        active.setTranslationX(0f);
+        active.setTranslationY(0f);
+        active.setScaleX(1f);
+        active.setScaleY(1f);
+        incoming.setTranslationX(0f);
+        incoming.setTranslationY(0f);
+        incoming.setScaleX(1f);
+        incoming.setScaleY(1f);
+        if (flash != null) flash.setAlpha(0f);
+
         long start = SystemClock.uptimeMillis();
         mFadeRunnable = new Runnable() {
             @Override
             public void run() {
                 if (!mTransitioning || mIncomingPlayer == null) return;
                 float t = Math.min(1f, (SystemClock.uptimeMillis() - start) / (float) duration);
-                mFadeProgress = t * t * (3f - 2f * t);
-                mIncomingSurfaceView.setAlpha(mFadeProgress);
+                float s = t * t * (3f - 2f * t); // smoothstep
+                mFadeProgress = s;
+
+                switch (type) {
+                    case 1: { // 淡入黑：先压暗到黑，再由黑渐显
+                        float half = s < 0.5f ? s * 2f : (1f - s) * 2f;
+                        if (flash != null) {
+                            flash.setBackgroundColor(0xFF000000);
+                            flash.setAlpha(half);
+                        }
+                        incoming.setAlpha(s);
+                        break;
+                    }
+                    case 2: { // 左推入：incoming 从右侧滑入
+                        incoming.setAlpha(1f);
+                        incoming.setTranslationX((1f - s) * width);
+                        active.setAlpha(1f - s * 0.35f);
+                        break;
+                    }
+                    case 3: { // 上推入：incoming 从下方滑入
+                        incoming.setAlpha(1f);
+                        incoming.setTranslationY((1f - s) * height);
+                        active.setAlpha(1f - s * 0.35f);
+                        break;
+                    }
+                    case 4: { // 推近：incoming 从 0.82 放大到 1
+                        incoming.setAlpha(s);
+                        float scale = 0.82f + 0.18f * s;
+                        incoming.setScaleX(scale);
+                        incoming.setScaleY(scale);
+                        break;
+                    }
+                    case 5: { // 拉远：incoming 从 1.18 缩小到 1
+                        incoming.setAlpha(s);
+                        float scale = 1.18f - 0.18f * s;
+                        incoming.setScaleX(scale);
+                        incoming.setScaleY(scale);
+                        break;
+                    }
+                    case 6: { // 闪白：白色闪光先亮起再褪去
+                        if (flash != null) {
+                            flash.setBackgroundColor(0xFFFFFFFF);
+                            flash.setAlpha(s < 0.5f ? s * 1.8f : (1f - s) * 1.8f);
+                        }
+                        incoming.setAlpha(s);
+                        break;
+                    }
+                    case 7: { // 灰度淡入：暗化叠层渐隐，近似去色过渡
+                        if (flash != null) {
+                            flash.setBackgroundColor(0x88000000);
+                            flash.setAlpha((1f - s) * 0.6f);
+                        }
+                        incoming.setAlpha(s);
+                        break;
+                    }
+                    case 0: // 溶解
+                    default:
+                        incoming.setAlpha(s);
+                        break;
+                }
                 updateVolume();
                 if (t < 1f) {
                     mHandler.postDelayed(this, 16L);
@@ -641,7 +729,16 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         mActiveSurfaceView = mIncomingSurfaceView;
         mIncomingSurfaceView = previousActive;
         mActiveSurfaceView.setAlpha(1f);
+        mActiveSurfaceView.setTranslationX(0f);
+        mActiveSurfaceView.setTranslationY(0f);
+        mActiveSurfaceView.setScaleX(1f);
+        mActiveSurfaceView.setScaleY(1f);
         mIncomingSurfaceView.setAlpha(0f);
+        mIncomingSurfaceView.setTranslationX(0f);
+        mIncomingSurfaceView.setTranslationY(0f);
+        mIncomingSurfaceView.setScaleX(1f);
+        mIncomingSurfaceView.setScaleY(1f);
+        resetFlash();
 
         EditSegment oldSegment = mProject.segments.get(mCurrentIndex);
         mPlayedBeforeMs += oldSegment.durationMs();
@@ -706,9 +803,27 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
             mHandler.removeCallbacks(mFadeRunnable);
             mFadeRunnable = null;
         }
-        if (mActiveSurfaceView != null) mActiveSurfaceView.setAlpha(1f);
-        if (mIncomingSurfaceView != null) mIncomingSurfaceView.setAlpha(0f);
+        if (mActiveSurfaceView != null) {
+            mActiveSurfaceView.setAlpha(1f);
+            mActiveSurfaceView.setTranslationX(0f);
+            mActiveSurfaceView.setTranslationY(0f);
+            mActiveSurfaceView.setScaleX(1f);
+            mActiveSurfaceView.setScaleY(1f);
+        }
+        if (mIncomingSurfaceView != null) {
+            mIncomingSurfaceView.setAlpha(0f);
+            mIncomingSurfaceView.setTranslationX(0f);
+            mIncomingSurfaceView.setTranslationY(0f);
+            mIncomingSurfaceView.setScaleX(1f);
+            mIncomingSurfaceView.setScaleY(1f);
+        }
+        resetFlash();
         releaseIncomingPlayer();
+    }
+
+    /** 复位转场闪光层（淡入黑/闪白/灰度过渡共用）。 */
+    private void resetFlash() {
+        if (mViewFlash != null) mViewFlash.setAlpha(0f);
     }
 
     private void nextSegment() {
@@ -758,7 +873,16 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         mActiveSurfaceView = mIncomingSurfaceView;
         mIncomingSurfaceView = previousActive;
         mActiveSurfaceView.setAlpha(1f);
+        mActiveSurfaceView.setTranslationX(0f);
+        mActiveSurfaceView.setTranslationY(0f);
+        mActiveSurfaceView.setScaleX(1f);
+        mActiveSurfaceView.setScaleY(1f);
         mIncomingSurfaceView.setAlpha(0f);
+        mIncomingSurfaceView.setTranslationX(0f);
+        mIncomingSurfaceView.setTranslationY(0f);
+        mIncomingSurfaceView.setScaleX(1f);
+        mIncomingSurfaceView.setScaleY(1f);
+        resetFlash();
 
         mCurrentIndex = index;
         mSelectedSegment = index;
@@ -1050,7 +1174,15 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
                 break;
             case R.id.btn_autoeditpreview_transition:
                 if (mProject != null) {
-                    mProject.transitionOn = !mProject.transitionOn;
+                    // 循环切换 8 种转场，最后一档关闭：点一下即可在预览中看到转场差异。
+                    if (!mProject.transitionOn) {
+                        mProject.transitionOn = true;
+                        mProject.transitionType = 0;
+                    } else if (mProject.transitionType + 1 < AutoEditTransition.count()) {
+                        mProject.transitionType++;
+                    } else {
+                        mProject.transitionOn = false;
+                    }
                     updateToggleViews();
                     mPresenter.saveProject(mProject);
                 }
@@ -1416,18 +1548,74 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         // 友盟统计 - 自定义事件
         MobclickAgent.onEvent(getApplicationContext(), "auto_edit_export_success");
 
+        // 发布到公共 Movies 目录：相册立即可见，且其它应用能读取，分享不再依赖 FileProvider。
+        // 失败时降级保留私有目录文件，仍尝试用 FileProvider 分享。
+        Uri galleryUri = null;
         try {
-            MediaScannerConnection.scanFile(this,
-                    new String[]{file.getAbsolutePath()}, new String[]{"video/mp4"}, null);
-        } catch (Exception ignored) {
+            galleryUri = publishToGallery(file);
+            // 公共目录已有副本，删掉私有目录里的临时成片，避免占用双份空间。
+            try { file.delete(); } catch (Exception ignored) { }
+        } catch (Exception e) {
+            galleryUri = null;
         }
+        final Uri shareUri = galleryUri;
+        String hint = shareUri != null
+                ? "已保存到相册（Movies/小满自动编辑）：\n" + file.getName()
+                : "已保存到应用私有目录（发布相册失败）：\n" + file.getAbsolutePath();
 
         new AlertDialog.Builder(this)
                 .setTitle("影片已生成")
-                .setMessage("保存路径：\n" + file.getAbsolutePath())
-                .setPositiveButton("分享", (dialog, which) -> shareVideo(file))
+                .setMessage(hint)
+                .setPositiveButton("分享", (dialog, which) -> shareVideo(shareUri, file))
                 .setNegativeButton("完成", (dialog, which) -> finish())
                 .show();
+    }
+
+    /**
+     * 把成片写入公共 Movies 目录（MediaStore），相册立即可见，返回可被其它应用读取的 content Uri。
+     * Android 10+ 用 RELATIVE_PATH + IS_PENDING；低版本走 DATA + 媒体扫描。
+     */
+    private Uri publishToGallery(File src) throws Exception {
+        String name = src.getName();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+        values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+        String relPath = Environment.DIRECTORY_MOVIES + "/小满自动编辑";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.put(MediaStore.Video.Media.RELATIVE_PATH, relPath);
+            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+        }
+        Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IllegalStateException("无法在相册中创建文件");
+        try {
+            OutputStream out = getContentResolver().openOutputStream(uri);
+            if (out == null) throw new IllegalStateException("无法写入相册文件");
+            FileInputStream in = new FileInputStream(src);
+            try {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } finally {
+                in.close();
+            }
+            out.flush();
+            out.close();
+        } catch (Exception e) {
+            getContentResolver().delete(uri, null, null);
+            throw e;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Video.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+        } else {
+            MediaScannerConnection.scanFile(this,
+                    new String[]{Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_MOVIES).getAbsolutePath()
+                            + "/小满自动编辑/" + name},
+                    new String[]{"video/mp4"}, null);
+        }
+        return uri;
     }
 
     @Override
@@ -1441,10 +1629,12 @@ public class AutoEditPreviewActivity extends BaseActivity<AutoEditPreviewPresent
         }
     }
 
-    private void shareVideo(File file) {
+    private void shareVideo(Uri galleryUri, File fallback) {
         try {
-            Uri uri = FileProvider.getUriForFile(this,
-                    getPackageName() + ".provider.FileProvider", file);
+            // 优先用 MediaStore 的 content Uri（公共目录，任何应用都能读，不受包名路径限制）；
+            // 发布相册失败时才退回 FileProvider 指向私有文件。
+            Uri uri = galleryUri != null ? galleryUri : FileProvider.getUriForFile(this,
+                    getPackageName() + ".provider.FileProvider", fallback);
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("video/mp4");
             intent.putExtra(Intent.EXTRA_STREAM, uri);

@@ -2,7 +2,7 @@
 <paths>
     <external-path
         name="files_root"
-        path="Android/data/com.zqw.mobile.grainfull/" />
+        path="Android/data/" />
     <external-path
         name="external_storage_root"
         path="." />

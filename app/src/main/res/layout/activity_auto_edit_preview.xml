@@ -76,6 +76,14 @@
             android:layout_height="match_parent"
             android:background="#22000000" />
 
+        <!-- 转场闪光层：闪白/淡入黑用，默认透明，由播放动画按转场类型驱动 -->
+        <View
+            android:id="@+id/view_autoeditpreview_flash"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0"
+            android:background="@android:color/white" />
+
         <TextView
             android:id="@+id/txvi_autoeditpreview_opening"
             android:layout_width="wrap_content"
